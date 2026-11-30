@@ -1,0 +1,447 @@
+#!/usr/bin/env python3
+"""A 端接收器 GUI —— 可独立拷贝到隔离网络机器运行。
+
+从屏幕/摄像头/视频流采集二维码并还原文件。采集解码放在后台线程，
+界面线程只做刷新，避免拖动参数时卡死。
+
+实时生效：采集间隔、超时、旋转解码、反色解码、预览、输出路径
+重启生效：采集源、采集区域、显示器编号（改完点「应用并重启采集」）
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import queue
+import sys
+import threading
+import time
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox
+
+import cv2
+import numpy as np
+from PIL import Image, ImageTk
+
+from core.protocol import Collector
+from core.qr import decode_qrs
+
+
+class RegionSelector:
+    """半透明全屏蒙层，鼠标拖拽框选采集区域。"""
+
+    def __init__(self, parent: tk.Tk) -> None:
+        self.result: tuple[int, int, int, int] | None = None
+        self.top = tk.Toplevel(parent)
+        self.top.attributes("-fullscreen", True)
+        self.top.attributes("-alpha", 0.35)
+        self.top.configure(bg="black")
+        self.canvas = tk.Canvas(self.top, cursor="crosshair", highlightthickness=0, bg="black")
+        self.canvas.pack(fill="both", expand=True)
+        self.canvas.create_text(
+            20, 20, anchor="nw", fill="white",
+            text="拖拽框选二维码区域 · Esc 取消", font=("PingFang SC", 16),
+        )
+        self.start: tuple[int, int] | None = None
+        self.rect = None
+        self.canvas.bind("<ButtonPress-1>", self._down)
+        self.canvas.bind("<B1-Motion>", self._move)
+        self.canvas.bind("<ButtonRelease-1>", self._up)
+        self.top.bind("<Escape>", lambda _e: self._cancel())
+        self.top.transient(parent)
+        self.top.grab_set()
+        parent.wait_window(self.top)
+
+    def _down(self, e: tk.Event) -> None:
+        self.start = (e.x, e.y)
+        self.rect = self.canvas.create_rectangle(e.x, e.y, e.x, e.y, outline="red", width=3)
+
+    def _move(self, e: tk.Event) -> None:
+        if self.start and self.rect:
+            self.canvas.coords(self.rect, self.start[0], self.start[1], e.x, e.y)
+
+    def _up(self, e: tk.Event) -> None:
+        if self.start:
+            x1, y1 = self.start
+            x, y = min(x1, e.x), min(y1, e.y)
+            w, h = abs(e.x - x1), abs(e.y - y1)
+            if w > 20 and h > 20:
+                self.result = (x, y, w, h)
+        self.top.destroy()
+
+    def _cancel(self) -> None:
+        self.result = None
+        self.top.destroy()
+
+
+class ScreenSource:
+    def __init__(self, region: tuple[int, int, int, int] | None, monitor: int) -> None:
+        import mss
+
+        self.sct = mss.mss()
+        monitors = self.sct.monitors
+        if monitor >= len(monitors):
+            raise ValueError(f"显示器编号 {monitor} 不存在，共 {len(monitors) - 1} 个")
+        base = monitors[monitor] if monitor else monitors[0]
+        if region is None:
+            region = (base["left"], base["top"], base["width"], base["height"])
+        self.region = {"left": region[0], "top": region[1], "width": region[2], "height": region[3]}
+        self.label = f"屏幕区域 {region}"
+
+    def read(self) -> np.ndarray | None:
+        return cv2.cvtColor(np.asarray(self.sct.grab(self.region)), cv2.COLOR_BGRA2BGR)
+
+    def close(self) -> None:
+        self.sct.close()
+
+
+class VideoSource:
+    def __init__(self, spec: str) -> None:
+        index = int(spec.split(":", 1)[1]) if spec.startswith("camera:") else spec
+        self.cap = cv2.VideoCapture(index)
+        if not self.cap.isOpened():
+            raise ValueError(f"无法打开采集源：{spec}")
+        self.label = spec
+
+    def read(self) -> np.ndarray | None:
+        ok, frame = self.cap.read()
+        return frame if ok else None
+
+    def close(self) -> None:
+        self.cap.release()
+
+
+class ReceiverGUI:
+    def __init__(self, root: tk.Tk) -> None:
+        self.root = root
+        self.root.title("AirGap 接收端 (A) — 屏幕二维码文件还原")
+        self.root.geometry("1180x820")
+        self.root.minsize(900, 650)
+
+        self.var_source = tk.StringVar(value="screen")
+        self.var_region = tk.StringVar(value="")
+        self.var_monitor = tk.IntVar(value=1)
+        self.var_out = tk.StringVar(value="")
+        self.var_interval = tk.IntVar(value=0)
+        self.var_timeout = tk.DoubleVar(value=0)
+        self.var_rotate = tk.BooleanVar(value=False)
+        self.var_invert = tk.BooleanVar(value=False)
+        self.var_preview = tk.BooleanVar(value=True)
+
+        self.running = False
+        self.restart_needed = False
+        self.stop_event = threading.Event()
+        self.worker: threading.Thread | None = None
+        self.events: queue.Queue = queue.Queue()
+        self.photo = None
+        self.last_preview = 0.0
+        self.cfg: dict = {}
+        self._sync_cfg()
+
+        self._build_ui()
+        self.root.protocol("WM_DELETE_WINDOW", self.stop_all)
+        self.root.after(120, self._poll_events)
+
+    def _sync_cfg(self) -> None:
+        """主线程把界面参数快照到普通 dict，后台线程只读快照，避免跨线程访问 Tk 变量。"""
+        self.cfg = {
+            "source": self.var_source.get().strip(),
+            "region": self.var_region.get().strip(),
+            "monitor": int(self.var_monitor.get()),
+            "out": self.var_out.get().strip(),
+            "interval": int(self.var_interval.get()),
+            "timeout": float(self.var_timeout.get()),
+            "rotate": bool(self.var_rotate.get()),
+            "invert": bool(self.var_invert.get()),
+            "preview": bool(self.var_preview.get()),
+        }
+
+    # ---------------- UI ----------------
+    def _build_ui(self) -> None:
+        style = ttk.Style()
+        style.configure("Title.TLabel", font=("PingFang SC", 14, "bold"))
+        style.configure("Hint.TLabel", font=("PingFang SC", 10), foreground="#666")
+        style.configure("Run.TButton", font=("PingFang SC", 12, "bold"))
+
+        top = ttk.Frame(self.root, padding=10)
+        top.pack(side="top", fill="x")
+        ttk.Label(top, text="① 采集源", style="Title.TLabel").grid(row=0, column=0, sticky="w", columnspan=4)
+        ttk.Label(top, text="来源", width=8).grid(row=1, column=0, sticky="w")
+        src = ttk.Combobox(
+            top, textvariable=self.var_source, width=30,
+            values=["screen", "camera:0", "camera:1", "camera:2", "rtsp://监控地址"],
+        )
+        src.grid(row=1, column=1, sticky="we", padx=(0, 8))
+        self.var_source.trace_add("write", lambda *_a: self._mark_restart())
+        ttk.Button(top, text="框选屏幕区域…", command=self._pick_region).grid(row=1, column=2)
+        ttk.Label(top, text="x,y,w,h", width=9).grid(row=1, column=3, sticky="e")
+        ttk.Entry(top, textvariable=self.var_region, width=22).grid(row=1, column=4, sticky="w", padx=(4, 0))
+
+        ttk.Label(top, text="输出文件", width=8).grid(row=2, column=0, sticky="w", pady=(6, 0))
+        ttk.Entry(top, textvariable=self.var_out, width=52).grid(row=2, column=1, columnspan=2, sticky="we", pady=(6, 0))
+        ttk.Button(top, text="浏览…", command=self._browse_out).grid(row=2, column=3, sticky="w", pady=(6, 0))
+        top.columnconfigure(1, weight=1)
+
+        main = ttk.Frame(self.root, padding=10)
+        main.pack(side="top", fill="both", expand=True)
+
+        left = ttk.LabelFrame(main, text="② 采集参数", padding=12)
+        left.pack(side="left", fill="y", padx=(0, 10))
+        ttk.Label(left, text="实时生效：间隔 / 超时 / 旋转 / 反色 / 预览\n重启生效：采集源 / 区域 / 显示器", style="Hint.TLabel", wraplength=280).pack(anchor="w", pady=(0, 10))
+
+        f = ttk.Frame(left)
+        f.pack(fill="x", pady=3)
+        ttk.Label(f, text="采集间隔 (ms)", width=19).pack(side="left")
+        ttk.Spinbox(f, from_=0, to=500, increment=10, textvariable=self.var_interval, width=9).pack(side="left")
+
+        f = ttk.Frame(left)
+        f.pack(fill="x", pady=3)
+        ttk.Label(f, text="超时 (0=不限)", width=19).pack(side="left")
+        ttk.Spinbox(f, from_=0, to=3600, increment=10, textvariable=self.var_timeout, width=9).pack(side="left")
+
+        f = ttk.Frame(left)
+        f.pack(fill="x", pady=3)
+        ttk.Label(f, text="显示器编号", width=19).pack(side="left")
+        ttk.Spinbox(f, from_=0, to=4, increment=1, textvariable=self.var_monitor, width=9).pack(side="left")
+        self.var_monitor.trace_add("write", lambda *_a: self._mark_restart())
+
+        ttk.Checkbutton(left, text="旋转解码（90/270°）", variable=self.var_rotate).pack(anchor="w", pady=(10, 2))
+        ttk.Checkbutton(left, text="反色解码（白码黑底）", variable=self.var_invert).pack(anchor="w", pady=2)
+        ttk.Checkbutton(left, text="显示采集预览", variable=self.var_preview).pack(anchor="w", pady=2)
+
+        self.apply_btn = ttk.Button(left, text="应用并重启采集", command=self._restart_worker, state="disabled")
+        self.apply_btn.pack(fill="x", pady=(14, 0))
+        ttk.Label(left, text="提速建议：先框选仅含二维码的区域，\n再提高发送端帧率；丢帧多则发送端加大 r。", style="Hint.TLabel", wraplength=280, justify="left").pack(anchor="w", pady=(12, 0))
+
+        right = ttk.Frame(main)
+        right.pack(side="left", fill="both", expand=True)
+        self.preview = tk.Label(right, bg="#222", text="\n\n采集预览（缩略图）\n", fg="#aaa", font=("PingFang SC", 12))
+        self.preview.pack(side="top", fill="both", expand=True)
+
+        self.progress = ttk.Progressbar(right, mode="determinate", maximum=100)
+        self.progress.pack(side="top", fill="x", pady=(8, 4))
+        self.detail = ttk.Label(right, text="状态：待机", font=("Menlo", 11), anchor="w", justify="left", wraplength=760)
+        self.detail.pack(side="top", fill="x")
+
+        bottom = ttk.Frame(self.root, padding=(10, 6, 10, 12))
+        bottom.pack(side="bottom", fill="x")
+        self.start_btn = ttk.Button(bottom, text="▶ 开始接收", style="Run.TButton", command=self.start)
+        self.start_btn.pack(side="left")
+        self.stop_btn = ttk.Button(bottom, text="■ 停止", command=self.stop_worker, state="disabled")
+        self.stop_btn.pack(side="left", padx=8)
+        ttk.Label(bottom, text="接收端与发送端的 载荷/k/r/纠错 必须一致；会话锁定后换文件需重启接收。", style="Hint.TLabel").pack(side="left", padx=12)
+
+    # ---------------- 参数处理 ----------------
+    def _mark_restart(self) -> None:
+        if self.running:
+            self.restart_needed = True
+            self.apply_btn.configure(state="normal", text="⚠ 应用并重启采集")
+
+    def _pick_region(self) -> None:
+        sel = RegionSelector(self.root)
+        if sel.result:
+            x, y, w, h = sel.result
+            self.var_region.set(f"{x},{y},{w},{h}")
+
+    def _browse_out(self) -> None:
+        path = filedialog.asksaveasfilename(title="输出文件", defaultextension="")
+        if path:
+            self.var_out.set(path)
+
+    def _parse_region(self, text: str) -> tuple[int, int, int, int] | None:
+        if not text:
+            return None
+        try:
+            parts = [int(v) for v in text.replace("x", ",").split(",")]
+            if len(parts) != 4:
+                raise ValueError
+            return parts[0], parts[1], parts[2], parts[3]
+        except ValueError:
+            messagebox.showerror("错误", "区域格式应为 x,y,w,h，例如 100,80,900,900")
+            return None
+
+    # ---------------- 采集线程 ----------------
+    def _open_source(self) -> ScreenSource | VideoSource:
+        cfg = self.cfg
+        if cfg["source"] == "screen":
+            return ScreenSource(self._parse_region(cfg["region"]), cfg["monitor"])
+        return VideoSource(cfg["source"])
+
+    def start(self) -> None:
+        if self.running:
+            return
+        self._sync_cfg()
+        self.running = True
+        self.stop_event.clear()
+        self.start_btn.configure(state="disabled")
+        self.stop_btn.configure(state="normal")
+        self.detail.configure(text="状态：正在启动采集…")
+        self._spawn_worker()
+
+    def _spawn_worker(self) -> None:
+        self.worker = threading.Thread(target=self._worker, daemon=True)
+        self.worker.start()
+        self.restart_needed = False
+        self.apply_btn.configure(state="disabled", text="应用并重启采集")
+
+    def _restart_worker(self) -> None:
+        self.stop_worker()
+        self.root.after(150, self.start)
+
+    def stop_worker(self) -> None:
+        if not self.running:
+            return
+        self.stop_event.set()
+        self.running = False
+        self.start_btn.configure(state="normal")
+        self.stop_btn.configure(state="disabled")
+        self.detail.configure(text="状态：已停止")
+
+    def stop_all(self) -> None:
+        self.stop_event.set()
+        self.running = False
+        self.root.destroy()
+
+    def _worker(self) -> None:
+        try:
+            source = self._open_source()
+        except Exception as exc:
+            self.events.put(("error", f"采集源启动失败：{exc}"))
+            self.running = False
+            return
+
+        collector = Collector()
+        started = time.time()
+        frames = decoded = 0
+        last_report = started
+        last_preview = 0.0
+
+        try:
+            while not self.stop_event.is_set():
+                cfg = self.cfg
+                timeout = cfg["timeout"]
+                if timeout and time.time() - started > timeout:
+                    self.events.put(("timeout", "超时，未收到完整文件"))
+                    break
+
+                frame = source.read()
+                if frame is None:
+                    time.sleep(0.02)
+                    continue
+                frames += 1
+
+                for raw in decode_qrs(
+                    frame,
+                    try_rotate=cfg["rotate"],
+                    try_invert=cfg["invert"],
+                ):
+                    decoded += 1
+                    collector.feed(raw)
+
+                result = collector.try_reconstruct()
+                if result is not None:
+                    path = cfg["out"] or os.path.join(os.getcwd(), collector.meta.name)
+                    if os.path.exists(path):
+                        stem, ext = os.path.splitext(path)
+                        i = 1
+                        while os.path.exists(f"{stem}.received-{i}{ext}"):
+                            i += 1
+                        path = f"{stem}.received-{i}{ext}"
+                    with open(path, "wb") as fh:
+                        fh.write(result)
+                    self.events.put(("done", path, len(result), collector.meta.sha256, frames, decoded, collector.accepted, time.time() - started))
+                    break
+
+                now = time.time()
+                if now - last_report >= 0.25:
+                    got, total = collector.progress
+                    self.events.put(("progress", frames, decoded, collector.accepted, collector.rejected, got, total, now - started))
+                    last_report = now
+
+                if cfg["preview"] and now - last_preview >= 0.5:
+                    thumb = cv2.cvtColor(cv2.resize(frame, (384, 216)), cv2.COLOR_BGR2RGB)
+                    self.events.put(("preview", thumb))
+                    last_preview = now
+
+                interval = cfg["interval"]
+                if interval:
+                    time.sleep(interval / 1000.0)
+        finally:
+            source.close()
+            self.events.put(("finished",))
+
+    # ---------------- UI 刷新 ----------------
+    def _poll_events(self) -> None:
+        self._sync_cfg()  # 主线程持续同步实时参数给采集线程
+        try:
+            while True:
+                ev = self.events.get_nowait()
+                kind = ev[0]
+                if kind == "progress":
+                    _, frames, decoded, accepted, rejected, got, total, elapsed = ev
+                    rate = decoded / max(elapsed, 1e-6)
+                    self.progress.configure(value=(got / total * 100) if total else 0)
+                    self.detail.configure(
+                        text=(
+                            f"采集 {frames} 帧 | 解码 {decoded} 码 ({rate:.1f} 码/s) | "
+                            f"收包 {accepted} | 坏包 {rejected} | 恢复块 {got}/{total} | "
+                            f"用时 {elapsed:.1f}s" + ("  [参数已改，待重启]" if self.restart_needed else "")
+                        )
+                    )
+                elif kind == "preview":
+                    im = Image.fromarray(ev[1]).resize((384, 216))
+                    self.photo = ImageTk.PhotoImage(im)
+                    self.preview.configure(image=self.photo, text="")
+                elif kind == "done":
+                    _, path, size, digest, frames, decoded, accepted, elapsed = ev
+                    self.progress.configure(value=100)
+                    self.detail.configure(text=f"成功：{path} | {size:,} B | SHA256 {digest}")
+                    self.stop_worker()
+                    messagebox.showinfo("传输完成", f"文件已还原：\n{path}\n\n{size:,} 字节\n耗时 {elapsed:.1f}s\n\nSHA256: {digest}")
+                elif kind == "error":
+                    self.detail.configure(text=f"错误：{ev[1]}")
+                    self.stop_worker()
+                    messagebox.showerror("错误", ev[1])
+                elif kind == "timeout":
+                    self.detail.configure(text=ev[1])
+                    self.stop_worker()
+                    messagebox.showwarning("超时", ev[1])
+                elif kind == "finished":
+                    if self.running:
+                        self.stop_worker()
+        except queue.Empty:
+            pass
+        self.root.after(120, self._poll_events)
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description="AirGap 接收端 GUI")
+    p.add_argument("--auto", action="store_true", help="启动后自动开始接收（用于测试/脚本化）")
+    p.add_argument("--source", help="自动模式下的采集源：screen / camera:N / 视频文件或流地址")
+    p.add_argument("--region", help="自动模式下的采集区域 x,y,w,h")
+    p.add_argument("--out", help="自动模式下的输出路径")
+    p.add_argument("--timeout", type=float, default=0, help="自动模式下的超时秒数")
+    args = p.parse_args(argv)
+
+    root = tk.Tk()
+    app = ReceiverGUI(root)
+    if args.auto:
+        if args.source:
+            app.var_source.set(args.source)
+        if args.region:
+            app.var_region.set(args.region)
+        if args.out:
+            app.var_out.set(args.out)
+        if args.timeout:
+            app.var_timeout.set(args.timeout)
+        # 自动模式放到左上角，避免遮挡屏幕中央的二维码（人工使用时窗口位置随意）
+        # 必须先降低 minsize，否则 geometry 会被最小尺寸约束放大回去
+        root.minsize(320, 200)
+        root.geometry("460x260+0+0")
+        root.after(200, app.start)
+    root.mainloop()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

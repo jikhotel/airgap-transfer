@@ -1,0 +1,46 @@
+name: Build Windows EXE
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          architecture: 'x64'
+
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r sender\requirements.txt -r receiver\requirements.txt
+          python -m pip install pyinstaller
+
+      - name: 构建发送端
+        run: python -m PyInstaller windows\sender.spec --distpath dist --workpath build --noconfirm --clean
+
+      - name: 构建接收端
+        run: python -m PyInstaller windows\receiver.spec --distpath dist --workpath build --noconfirm --clean
+
+      - name: 列出产物
+        run: dir dist
+
+      - name: 上传 exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: AirGap-Windows-EXE
+          path: |
+            dist\AirGap-Sender.exe
+            dist\AirGap-Receiver.exe
+          if-no-files-found: error
+          retention-days: 90
