@@ -17,6 +17,17 @@
 
 命令行版本仍保留在 `airgap_transfer/`，适合脚本化调用。
 
+### Windows 零安装 exe
+
+`windows/` 下有 PyInstaller 配置和一键构建脚本，产出两个**独立 exe**，拷到隔离网络机器双击即用，不需装 Python 或依赖。
+
+仓库：https://github.com/jikhotel/airgap-transfer
+
+- **最简单**：打开仓库 → Actions → **Build Windows EXE** → Run workflow，完成后下载 artifact `AirGap-Windows-EXE`
+- **本地构建**：在有 Python 的 Windows 机器上双击 `windows/build_windows.bat`
+
+详见 `windows/README.md`。
+
 ---
 
 ## 1. 设计要点
