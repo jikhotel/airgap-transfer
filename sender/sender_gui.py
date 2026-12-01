@@ -347,6 +347,12 @@ class SenderGUI:
 
 
 def main(argv: list[str] | None = None) -> int:
+    if sys.platform == "win32":
+        try:
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+            sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
     p = argparse.ArgumentParser(description="AirGap 发送端 GUI")
     p.add_argument("--auto", metavar="FILE", help="启动后自动加载并播放该文件（用于测试/脚本化）")
     p.add_argument("--fullscreen", action="store_true", help="自动模式下使用全屏")

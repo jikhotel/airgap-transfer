@@ -710,6 +710,12 @@ class ReceiverGUI:
 
 
 def main(argv: list[str] | None = None) -> int:
+    if sys.platform == "win32":
+        try:
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+            sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
     p = argparse.ArgumentParser(description="AirGap 接收端 GUI")
     p.add_argument("--auto", action="store_true", help="启动后自动开始接收（用于测试/脚本化）")
     p.add_argument("--source", help="自动模式下的采集源：screen / camera:N / 视频文件或流地址")

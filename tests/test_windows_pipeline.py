@@ -12,6 +12,14 @@ import sys
 import tempfile
 from pathlib import Path
 
+# Windows 控制台默认 cp1252，打印中文会崩溃；强制 UTF-8
+if sys.platform == "win32":
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "receiver"))
 
