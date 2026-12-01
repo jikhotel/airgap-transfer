@@ -19,7 +19,7 @@ from tkinter import ttk, filedialog, messagebox
 
 from PIL import Image, ImageTk
 
-from core.protocol import build_packets, pack_packet
+from core.protocol import build_done_packet, build_packets, pack_packet
 from core.qr import encode_qr
 
 EC_MAP = {"L": 1, "M": 2, "Q": 3, "H": 4}
@@ -221,9 +221,10 @@ class SenderGUI:
         )
         self.session = meta_pkt.session
         self.meta = meta
+        done_pkt = build_done_packet(meta_pkt.session, meta, meta.total + 1)
         self.stream = [
             pack_packet(p.session, p.kind, p.seq, p.block, p.idx, p.payload)
-            for p in ([meta_pkt] + packets)
+            for p in ([meta_pkt] + packets + [done_pkt])
         ]
         self.total = len(self.stream)
         self.cursor = 0
@@ -294,6 +295,9 @@ class SenderGUI:
             batch.append(self.stream[self.cursor])
             self.cursor += 1
 
+        # 本批是否包含"完毕信号"帧（最后一帧）
+        has_done = self.cursor >= self.total and self.total > 1
+
         try:
             ec = EC_MAP[self.var_ec.get()]
             scale = int(self.var_scale.get())
@@ -330,11 +334,12 @@ class SenderGUI:
         elapsed = max(now - self.started, 1e-6)
         pct = self.cursor / self.total * 100
         extra = "  [参数已改，待应用]" if self.dirty else ""
+        done_tag = "  ✅ 完毕信号已发出" if has_done else ""
         self.status.configure(
             text=(
                 f"{self.meta.name} | {self.meta.size:,} B | 包 {self.cursor}/{self.total} ({pct:.1f}%) | "
                 f"轮 {self.done_cycles + 1}{'/' + str(cycles) if cycles else '/∞'} | "
-                f"实际 {self._real_fps:.1f} fps × {slots} 码 | 已播 {self.sent_packets} 包 | 用时 {elapsed:.0f}s{extra}"
+                f"实际 {self._real_fps:.1f} fps × {slots} 码 | 已播 {self.sent_packets} 包 | 用时 {elapsed:.0f}s{done_tag}{extra}"
             )
         )
         delay = max(1, int(1000 / fps))

@@ -25,7 +25,8 @@ OVERHEAD = HEADER.size + CRC.size  # 22 字节
 KIND_META = 0
 KIND_DATA = 1
 KIND_PARITY = 2
-KIND_NAMES = {KIND_META: "meta", KIND_DATA: "data", KIND_PARITY: "parity"}
+KIND_DONE = 3  # 发送端播完一轮后发出的"完毕"信号
+KIND_NAMES = {KIND_META: "meta", KIND_DATA: "data", KIND_PARITY: "parity", KIND_DONE: "done"}
 
 
 @dataclass
@@ -82,6 +83,15 @@ def unpack_packet(raw: bytes) -> Packet | None:
     return Packet(kind, session, seq, block, idx, body[HEADER.size :])
 
 
+def build_done_packet(session: int, meta: Meta, seq: int) -> Packet:
+    """构造"发送完毕"信号包：携带文件哈希与包数，供接收端确认。"""
+    payload = json.dumps(
+        {"sha256": meta.sha256, "total": meta.total, "name": meta.name, "size": meta.size},
+        ensure_ascii=False, separators=(",", ":"),
+    ).encode("utf-8")
+    return Packet(KIND_DONE, session, seq, 0xFFFF, 0xFFFF, payload)
+
+
 def build_packets(data: bytes, name: str, chunk: int, k: int, r: int, session: int | None = None) -> tuple[Packet, list[Packet], Meta]:
     """把文件切成 k/r 编码的分包序列，返回 (meta包, 分包列表, 元信息)。"""
     if chunk <= 0 or k <= 0 or r < 0:
@@ -122,6 +132,8 @@ class Collector:
         self.decoded: dict[int, list[bytes]] = {}
         self.rejected = 0
         self.accepted = 0
+        self.done_seen = False
+        self.done_info: dict | None = None
 
     def feed(self, raw: bytes) -> str | None:
         """喂入一个二维码的原始字节，返回状态描述或 None。"""
@@ -146,6 +158,16 @@ class Collector:
                 self.packets.clear()
                 self.decoded.clear()
             return "meta"
+
+        if pkt.kind == KIND_DONE:
+            if self.session is not None and pkt.session != self.session:
+                return "foreign-session"
+            try:
+                self.done_info = json.loads(pkt.payload.decode("utf-8"))
+            except Exception:
+                return None
+            self.done_seen = True
+            return "done"
 
         if self.session is None:
             self.session = pkt.session

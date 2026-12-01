@@ -142,6 +142,7 @@ class ReceiverGUI:
 
         self.running = False
         self.restart_needed = False
+        self.sender_done = False
         self.stop_event = threading.Event()
         self.worker: threading.Thread | None = None
         self.events: queue.Queue = queue.Queue()
@@ -321,6 +322,7 @@ class ReceiverGUI:
         self.stop_btn.configure(state="normal")
         self.reset_btn.configure(state="normal")
         self.progress.configure(value=0)
+        self.sender_done = False
         self.state_label.configure(
             text="● 等待发送端 — 请现在到 B 网络机器点击「开始发送」，二维码出现后会自动开始接收",
             foreground="#e37400",
@@ -373,6 +375,7 @@ class ReceiverGUI:
         last_report = started
         last_preview = 0.0
         waiting = True
+        done_reported = False
 
         try:
             while not self.stop_event.is_set():
@@ -394,7 +397,10 @@ class ReceiverGUI:
                     try_invert=cfg["invert"],
                 ):
                     decoded += 1
-                    collector.feed(raw)
+                    status = collector.feed(raw)
+                    if status == "done" and not done_reported:
+                        done_reported = True
+                        self.events.put(("sender-done",))
 
                 if waiting and collector.accepted > 0:
                     waiting = False
@@ -446,6 +452,12 @@ class ReceiverGUI:
                 kind = ev[0]
                 if kind == "receiving":
                     self.state_label.configure(text="● 接收中 — 已收到发送端数据", foreground="#0a8f3c")
+                elif kind == "sender-done":
+                    self.sender_done = True
+                    self.state_label.configure(
+                        text="● 已收到发送端完毕信号 — 正在校验并还原文件…",
+                        foreground="#0a8f3c",
+                    )
                 elif kind == "progress":
                     _, frames, decoded, accepted, rejected, got, total, elapsed = ev
                     rate = decoded / max(elapsed, 1e-6)
@@ -454,6 +466,11 @@ class ReceiverGUI:
                         self.state_label.configure(
                             text=f"● 等待发送端 — 已等待 {elapsed:.0f}s，请到 B 机器点「开始发送」",
                             foreground="#e37400",
+                        )
+                    elif self.sender_done:
+                        self.state_label.configure(
+                            text="● 已收到完毕信号 — 正在还原文件…" if got < total else "● 校验中…",
+                            foreground="#0a8f3c",
                         )
                     self.detail.configure(
                         text=(
@@ -469,9 +486,12 @@ class ReceiverGUI:
                 elif kind == "done":
                     _, path, size, digest, frames, decoded, accepted, elapsed = ev
                     self.progress.configure(value=100)
+                    self.state_label.configure(text="● 完成 — 文件已自动还原到默认目录", foreground="#0a8f3c")
                     self.detail.configure(text=f"成功：{path} | {size:,} B | SHA256 {digest}")
                     self.stop_worker()
-                    messagebox.showinfo("传输完成", f"文件已还原：\n{path}\n\n{size:,} 字节\n耗时 {elapsed:.1f}s\n\nSHA256: {digest}")
+                    self.state_label.configure(text="● 完成 — 文件已自动还原到默认目录", foreground="#0a8f3c")
+                    signal_text = "已收到发送端完毕信号\n" if self.sender_done else ""
+                    messagebox.showinfo("传输完成", f"{signal_text}文件已自动还原到：\n{path}\n\n{size:,} 字节\n耗时 {elapsed:.1f}s\n\nSHA256: {digest}")
                 elif kind == "error":
                     self.detail.configure(text=f"错误：{ev[1]}")
                     self.stop_worker()

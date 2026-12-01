@@ -14,7 +14,7 @@ import tkinter as tk
 
 from PIL import Image, ImageTk
 
-from .protocol import build_packets, pack_packet
+from .protocol import build_done_packet, build_packets, pack_packet
 from .qr import encode_qr
 
 
@@ -36,7 +36,8 @@ class SenderApp:
         )
         self.meta = meta
         # 首帧放元信息，后面是数据/校验包；整体循环 cycles 轮
-        stream = [meta_packet] + packets
+        done_packet = build_done_packet(meta_packet.session, meta, meta.total + 1)
+        stream = [meta_packet] + packets + [done_packet]
         self.stream = [pack_packet(p.session, p.kind, p.seq, p.block, p.idx, p.payload) for p in stream]
         self.total = len(self.stream)
         self.cycles = args.cycles
