@@ -27,15 +27,34 @@ from core.protocol import Collector
 from core.qr import decode_qrs
 
 
-def default_output_dir() -> str:
-    """默认保存目录：打包后为 exe 所在目录，源码运行为脚本所在目录。"""
-    base = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
-    path = os.path.join(base, "AirGap接收文件")
+def _writable(path: str) -> bool:
+    """检测目录是否可写。"""
     try:
         os.makedirs(path, exist_ok=True)
+        probe = os.path.join(path, ".airgap_write_test")
+        with open(probe, "wb") as fh:
+            fh.write(b"ok")
+        os.remove(probe)
+        return True
     except OSError:
-        return base
-    return path
+        return False
+
+
+def default_output_dir() -> str:
+    """默认保存目录：优先 exe 同目录，只读时回退到用户目录。
+
+    Windows 下若把 exe 放在 C:\\Program Files 等只读位置，exe 同目录不可写，
+    此时回退到 用户目录/AirGap接收文件，避免落盘静默失败。
+    """
+    exe_dir = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
+    preferred = os.path.join(exe_dir, "AirGap接收文件")
+    if _writable(preferred):
+        return preferred
+    home = os.path.expanduser("~")
+    fallback = os.path.join(home, "AirGap接收文件")
+    if _writable(fallback):
+        return fallback
+    return home  # 最后兜底：用户主目录
 
 
 class RegionSelector:
@@ -408,21 +427,35 @@ class ReceiverGUI:
 
                 result = collector.try_reconstruct()
                 if result is not None:
+                    # 确定保存目录：指定目录优先，不可写则回退到默认目录
+                    outdir = cfg.get("outdir") or default_output_dir()
+                    if not _writable(outdir):
+                        fallback = default_output_dir()
+                        self.events.put(("notice", f"指定目录不可写，已回退到：{fallback}"))
+                        outdir = fallback
                     if cfg["out"]:
+                        # 指定了完整文件名：取其所在目录，确保目录可写
                         path = cfg["out"]
+                        parent = os.path.dirname(os.path.abspath(path)) or outdir
+                        if not _writable(parent):
+                            parent = outdir
+                            path = os.path.join(parent, os.path.basename(cfg["out"]))
                     else:
-                        outdir = cfg.get("outdir") or default_output_dir()
-                        os.makedirs(outdir, exist_ok=True)
                         path = os.path.join(outdir, collector.meta.name)
+
                     if os.path.exists(path):
                         stem, ext = os.path.splitext(path)
                         i = 1
                         while os.path.exists(f"{stem}.received-{i}{ext}"):
                             i += 1
                         path = f"{stem}.received-{i}{ext}"
-                    with open(path, "wb") as fh:
-                        fh.write(result)
-                    self.events.put(("done", path, len(result), collector.meta.sha256, frames, decoded, collector.accepted, time.time() - started))
+
+                    try:
+                        with open(path, "wb") as fh:
+                            fh.write(result)
+                        self.events.put(("done", path, len(result), collector.meta.sha256, frames, decoded, collector.accepted, time.time() - started))
+                    except OSError as exc:
+                        self.events.put(("save-error", str(exc), path))
                     break
 
                 now = time.time()
@@ -491,7 +524,23 @@ class ReceiverGUI:
                     self.stop_worker()
                     self.state_label.configure(text="● 完成 — 文件已自动还原到默认目录", foreground="#0a8f3c")
                     signal_text = "已收到发送端完毕信号\n" if self.sender_done else ""
-                    messagebox.showinfo("传输完成", f"{signal_text}文件已自动还原到：\n{path}\n\n{size:,} 字节\n耗时 {elapsed:.1f}s\n\nSHA256: {digest}")
+                    messagebox.showinfo(
+                        "传输完成",
+                        f"{signal_text}文件已自动还原并保存到默认目录：\n{path}\n\n"
+                        f"{size:,} 字节 | 耗时 {elapsed:.1f}s\n\nSHA256: {digest}\n\n"
+                        f"可在界面点「打开」查看该目录。",
+                    )
+                elif kind == "notice":
+                    self.detail.configure(text=ev[1])
+                elif kind == "save-error":
+                    self.state_label.configure(text="● 保存失败 — 文件已还原但未能写入磁盘", foreground="#c62828")
+                    self.detail.configure(text=f"保存失败：{ev[1]}（目标 {ev[2]}）")
+                    self.stop_worker()
+                    messagebox.showerror(
+                        "保存失败",
+                        f"文件已成功接收并校验，但写入磁盘失败：\n{ev[1]}\n\n"
+                        f"目标路径：{ev[2]}\n\n请在界面上换一个可写的保存目录后重新接收。",
+                    )
                 elif kind == "error":
                     self.detail.configure(text=f"错误：{ev[1]}")
                     self.stop_worker()
