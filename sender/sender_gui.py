@@ -43,7 +43,7 @@ class SenderGUI:
         self.var_size = tk.IntVar(value=900)
         self.var_slots = tk.IntVar(value=1)
         self.var_scale = tk.IntVar(value=4)
-        self.var_cycles = tk.IntVar(value=3)
+        self.var_cycles = tk.IntVar(value=0)  # 默认无限循环，接收端凑齐后才停
         self.var_fullscreen = tk.BooleanVar(value=False)
         self.var_topmost = tk.BooleanVar(value=True)
         self.var_invert = tk.BooleanVar(value=False)

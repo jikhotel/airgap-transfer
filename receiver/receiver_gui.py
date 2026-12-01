@@ -416,6 +416,7 @@ class ReceiverGUI:
         self.root.destroy()
 
     def _worker(self) -> None:
+        """接收状态机：等待首个二维码 -> 收包计数 -> 收到结束信号才停并还原。"""
         try:
             source = self._open_source()
         except Exception as exc:
@@ -424,19 +425,22 @@ class ReceiverGUI:
             return
 
         collector = Collector()
-        started = time.time()
         frames = decoded = 0
-        last_report = started
-        last_preview = 0.0
-        waiting = True
+        started: float | None = None      # 收到第一个二维码才开始计时
+        first_seen = False
         done_reported = False
+        last_report = time.time()
+        last_preview = 0.0
+        last_done_hint = 0.0
 
         try:
             while not self.stop_event.is_set():
                 cfg = self.cfg
-                timeout = cfg["timeout"]
-                if timeout and time.time() - started > timeout:
-                    self.events.put(("timeout", "超时，未收到完整文件"))
+                now = time.time()
+
+                # 超时从"收到第一个二维码"起算；等待阶段不计时
+                if started is not None and cfg["timeout"] and now - started > cfg["timeout"]:
+                    self.events.put(("timeout", "接收超时，未收到完整文件"))
                     break
 
                 frame = source.read()
@@ -452,51 +456,65 @@ class ReceiverGUI:
                 ):
                     decoded += 1
                     status = collector.feed(raw)
+
+                    # 第一个有效二维码（meta/数据/校验）到达 -> 开始计数与计时
+                    if not first_seen and status in ("meta", "packet", "block-ready", "duplicate", "done"):
+                        first_seen = True
+                        started = time.time()
+                        self.events.put(("receiving",))
+
                     if status == "done" and not done_reported:
                         done_reported = True
                         self.events.put(("sender-done",))
 
-                if waiting and collector.accepted > 0:
-                    waiting = False
-                    self.events.put(("receiving",))
+                # 收到结束信号后，尝试还原；成功则落盘并停止
+                if done_reported:
+                    result = collector.try_reconstruct()
+                    if result is not None:
+                        outdir = cfg.get("outdir") or default_output_dir()
+                        if not _writable(outdir):
+                            fallback = default_output_dir()
+                            self.events.put(("notice", f"指定目录不可写，已回退到：{fallback}"))
+                            outdir = fallback
+                        if cfg["out"]:
+                            path = cfg["out"]
+                            parent = os.path.dirname(os.path.abspath(path)) or outdir
+                            if not _writable(parent):
+                                parent = outdir
+                                path = os.path.join(parent, os.path.basename(cfg["out"]))
+                        else:
+                            path = os.path.join(outdir, collector.meta.name)
 
-                result = collector.try_reconstruct()
-                if result is not None:
-                    # 确定保存目录：指定目录优先，不可写则回退到默认目录
-                    outdir = cfg.get("outdir") or default_output_dir()
-                    if not _writable(outdir):
-                        fallback = default_output_dir()
-                        self.events.put(("notice", f"指定目录不可写，已回退到：{fallback}"))
-                        outdir = fallback
-                    if cfg["out"]:
-                        # 指定了完整文件名：取其所在目录，确保目录可写
-                        path = cfg["out"]
-                        parent = os.path.dirname(os.path.abspath(path)) or outdir
-                        if not _writable(parent):
-                            parent = outdir
-                            path = os.path.join(parent, os.path.basename(cfg["out"]))
-                    else:
-                        path = os.path.join(outdir, collector.meta.name)
+                        if os.path.exists(path):
+                            stem, ext = os.path.splitext(path)
+                            i = 1
+                            while os.path.exists(f"{stem}.received-{i}{ext}"):
+                                i += 1
+                            path = f"{stem}.received-{i}{ext}"
 
-                    if os.path.exists(path):
-                        stem, ext = os.path.splitext(path)
-                        i = 1
-                        while os.path.exists(f"{stem}.received-{i}{ext}"):
-                            i += 1
-                        path = f"{stem}.received-{i}{ext}"
+                        try:
+                            with open(path, "wb") as fh:
+                                fh.write(result)
+                            self.events.put(("done", path, len(result), collector.meta.sha256,
+                                             frames, decoded, collector.accepted,
+                                             (time.time() - started) if started else 0.0))
+                        except OSError as exc:
+                            self.events.put(("save-error", str(exc), path))
+                        break
 
-                    try:
-                        with open(path, "wb") as fh:
-                            fh.write(result)
-                        self.events.put(("done", path, len(result), collector.meta.sha256, frames, decoded, collector.accepted, time.time() - started))
-                    except OSError as exc:
-                        self.events.put(("save-error", str(exc), path))
-                    break
+                    # 收到结束信号但数据不齐：提示并继续收下一轮（发送端循环播放）
+                    if now - last_done_hint >= 2.0:
+                        got, total = collector.progress
+                        self.events.put(("notice", f"收到结束信号，正在补齐数据 {got}/{total} 块…"))
+                        last_done_hint = now
 
-                now = time.time()
+                # 状态报告
                 if now - last_report >= 0.25:
                     got, total = collector.progress
-                    self.events.put(("progress", frames, decoded, collector.accepted, collector.rejected, got, total, now - started))
+                    self.events.put(("progress", frames, decoded, collector.accepted,
+                                     collector.rejected, got, total,
+                                     (now - started) if started else 0.0,
+                                     first_seen, done_reported))
                     last_report = now
 
                 if cfg["preview"] and now - last_preview >= 0.5:
@@ -527,17 +545,28 @@ class ReceiverGUI:
                         foreground="#0a8f3c",
                     )
                 elif kind == "progress":
-                    _, frames, decoded, accepted, rejected, got, total, elapsed = ev
+                    # 兼容旧格式（8 字段）与新格式（10 字段：+ first_seen + done_reported）
+                    if len(ev) >= 10:
+                        _, frames, decoded, accepted, rejected, got, total, elapsed, first_seen, done_flag = ev
+                    else:
+                        _, frames, decoded, accepted, rejected, got, total, elapsed = ev
+                        first_seen, done_flag = accepted > 0, self.sender_done
                     rate = decoded / max(elapsed, 1e-6)
                     self.progress.configure(value=(got / total * 100) if total else 0)
-                    if accepted == 0:
+                    if not first_seen:
+                        # 还没收到第一个二维码，不计时
                         self.state_label.configure(
-                            text=f"● 等待发送端 — 已等待 {elapsed:.0f}s，请到 B 机器点「开始发送」",
+                            text="● 等待发送端 — 收到第一个二维码后开始接收",
                             foreground="#e37400",
                         )
-                    elif self.sender_done:
+                    elif done_flag:
                         self.state_label.configure(
-                            text="● 已收到完毕信号 — 正在还原文件…" if got < total else "● 校验中…",
+                            text=f"● 收到结束信号 — 正在补齐数据 {got}/{total} 块…",
+                            foreground="#0a8f3c",
+                        )
+                    else:
+                        self.state_label.configure(
+                            text=f"● 接收中 — 收包 {accepted} | 恢复 {got}/{total} 块 | 用时 {elapsed:.0f}s",
                             foreground="#0a8f3c",
                         )
                     self.detail.configure(
