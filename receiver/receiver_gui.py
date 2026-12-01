@@ -27,6 +27,17 @@ from core.protocol import Collector
 from core.qr import decode_qrs
 
 
+def default_output_dir() -> str:
+    """默认保存目录：打包后为 exe 所在目录，源码运行为脚本所在目录。"""
+    base = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
+    path = os.path.join(base, "AirGap接收文件")
+    try:
+        os.makedirs(path, exist_ok=True)
+    except OSError:
+        return base
+    return path
+
+
 class RegionSelector:
     """半透明全屏蒙层，鼠标拖拽框选采集区域。"""
 
@@ -122,6 +133,7 @@ class ReceiverGUI:
         self.var_region = tk.StringVar(value="")
         self.var_monitor = tk.IntVar(value=1)
         self.var_out = tk.StringVar(value="")
+        self.var_outdir = tk.StringVar(value=default_output_dir())
         self.var_interval = tk.IntVar(value=0)
         self.var_timeout = tk.DoubleVar(value=0)
         self.var_rotate = tk.BooleanVar(value=False)
@@ -149,6 +161,7 @@ class ReceiverGUI:
             "region": self.var_region.get().strip(),
             "monitor": int(self.var_monitor.get()),
             "out": self.var_out.get().strip(),
+            "outdir": self.var_outdir.get().strip(),
             "interval": int(self.var_interval.get()),
             "timeout": float(self.var_timeout.get()),
             "rotate": bool(self.var_rotate.get()),
@@ -177,9 +190,13 @@ class ReceiverGUI:
         ttk.Label(top, text="x,y,w,h", width=9).grid(row=1, column=3, sticky="e")
         ttk.Entry(top, textvariable=self.var_region, width=22).grid(row=1, column=4, sticky="w", padx=(4, 0))
 
-        ttk.Label(top, text="输出文件", width=8).grid(row=2, column=0, sticky="w", pady=(6, 0))
-        ttk.Entry(top, textvariable=self.var_out, width=52).grid(row=2, column=1, columnspan=2, sticky="we", pady=(6, 0))
-        ttk.Button(top, text="浏览…", command=self._browse_out).grid(row=2, column=3, sticky="w", pady=(6, 0))
+        ttk.Label(top, text="默认保存目录", width=12).grid(row=2, column=0, sticky="w", pady=(6, 0))
+        ttk.Entry(top, textvariable=self.var_outdir, width=52).grid(row=2, column=1, columnspan=2, sticky="we", pady=(6, 0))
+        ttk.Button(top, text="选择…", command=self._browse_outdir).grid(row=2, column=3, sticky="w", pady=(6, 0))
+        ttk.Button(top, text="打开", command=self._open_outdir).grid(row=2, column=4, sticky="w", pady=(6, 0), padx=(4, 0))
+        ttk.Label(top, text="指定文件名（可选）", width=12).grid(row=3, column=0, sticky="w", pady=(4, 0))
+        ttk.Entry(top, textvariable=self.var_out, width=52).grid(row=3, column=1, columnspan=2, sticky="we", pady=(4, 0))
+        ttk.Label(top, text="留空则用原文件名", style="Hint.TLabel").grid(row=3, column=3, sticky="w", pady=(4, 0))
         top.columnconfigure(1, weight=1)
 
         main = ttk.Frame(self.root, padding=10)
@@ -218,6 +235,11 @@ class ReceiverGUI:
         self.preview = tk.Label(right, bg="#222", text="\n\n采集预览（缩略图）\n", fg="#aaa", font=("PingFang SC", 12))
         self.preview.pack(side="top", fill="both", expand=True)
 
+        self.state_label = ttk.Label(
+            right, text="● 待机 — 点击「开始接收」后，请到 B 网络机器点击「开始发送」",
+            font=("PingFang SC", 13, "bold"), foreground="#1a73e8", anchor="w",
+        )
+        self.state_label.pack(side="top", fill="x", pady=(8, 0))
         self.progress = ttk.Progressbar(right, mode="determinate", maximum=100)
         self.progress.pack(side="top", fill="x", pady=(8, 4))
         self.detail = ttk.Label(right, text="状态：待机", font=("Menlo", 11), anchor="w", justify="left", wraplength=760)
@@ -229,7 +251,9 @@ class ReceiverGUI:
         self.start_btn.pack(side="left")
         self.stop_btn = ttk.Button(bottom, text="■ 停止", command=self.stop_worker, state="disabled")
         self.stop_btn.pack(side="left", padx=8)
-        ttk.Label(bottom, text="接收端与发送端的 载荷/k/r/纠错 必须一致；会话锁定后换文件需重启接收。", style="Hint.TLabel").pack(side="left", padx=12)
+        self.reset_btn = ttk.Button(bottom, text="↻ 停止并重新接收", command=self.reset_receive, state="disabled")
+        self.reset_btn.pack(side="left", padx=8)
+        ttk.Label(bottom, text="流程：先点这里「开始接收」→ 再到 B 机器点「开始发送」。参数由元信息自动读取。", style="Hint.TLabel").pack(side="left", padx=12)
 
     # ---------------- 参数处理 ----------------
     def _mark_restart(self) -> None:
@@ -243,10 +267,30 @@ class ReceiverGUI:
             x, y, w, h = sel.result
             self.var_region.set(f"{x},{y},{w},{h}")
 
-    def _browse_out(self) -> None:
-        path = filedialog.asksaveasfilename(title="输出文件", defaultextension="")
+    def _browse_outdir(self) -> None:
+        path = filedialog.askdirectory(title="选择默认保存目录", initialdir=self.var_outdir.get())
         if path:
-            self.var_out.set(path)
+            self.var_outdir.set(path)
+            try:
+                os.makedirs(path, exist_ok=True)
+            except OSError:
+                pass
+
+    def _open_outdir(self) -> None:
+        path = self.var_outdir.get().strip() or default_output_dir()
+        try:
+            os.makedirs(path, exist_ok=True)
+        except OSError:
+            pass
+        try:
+            if sys.platform == "win32":
+                os.startfile(path)  # type: ignore[attr-defined]
+            elif sys.platform == "darwin":
+                os.system(f'open "{path}"')
+            else:
+                os.system(f'xdg-open "{path}"')
+        except Exception:
+            pass
 
     def _parse_region(self, text: str) -> tuple[int, int, int, int] | None:
         if not text:
@@ -275,7 +319,13 @@ class ReceiverGUI:
         self.stop_event.clear()
         self.start_btn.configure(state="disabled")
         self.stop_btn.configure(state="normal")
-        self.detail.configure(text="状态：正在启动采集…")
+        self.reset_btn.configure(state="normal")
+        self.progress.configure(value=0)
+        self.state_label.configure(
+            text="● 等待发送端 — 请现在到 B 网络机器点击「开始发送」，二维码出现后会自动开始接收",
+            foreground="#e37400",
+        )
+        self.detail.configure(text="状态：等待发送端开始播放二维码…")
         self._spawn_worker()
 
     def _spawn_worker(self) -> None:
@@ -288,6 +338,11 @@ class ReceiverGUI:
         self.stop_worker()
         self.root.after(150, self.start)
 
+    def reset_receive(self) -> None:
+        """停止当前接收并清空状态，立刻重新进入等待发送端状态。"""
+        self.stop_worker()
+        self.root.after(150, self.start)
+
     def stop_worker(self) -> None:
         if not self.running:
             return
@@ -295,6 +350,8 @@ class ReceiverGUI:
         self.running = False
         self.start_btn.configure(state="normal")
         self.stop_btn.configure(state="disabled")
+        self.reset_btn.configure(state="disabled")
+        self.state_label.configure(text="● 已停止 — 可点「开始接收」重新接收", foreground="#666")
         self.detail.configure(text="状态：已停止")
 
     def stop_all(self) -> None:
@@ -315,6 +372,7 @@ class ReceiverGUI:
         frames = decoded = 0
         last_report = started
         last_preview = 0.0
+        waiting = True
 
         try:
             while not self.stop_event.is_set():
@@ -338,9 +396,18 @@ class ReceiverGUI:
                     decoded += 1
                     collector.feed(raw)
 
+                if waiting and collector.accepted > 0:
+                    waiting = False
+                    self.events.put(("receiving",))
+
                 result = collector.try_reconstruct()
                 if result is not None:
-                    path = cfg["out"] or os.path.join(os.getcwd(), collector.meta.name)
+                    if cfg["out"]:
+                        path = cfg["out"]
+                    else:
+                        outdir = cfg.get("outdir") or default_output_dir()
+                        os.makedirs(outdir, exist_ok=True)
+                        path = os.path.join(outdir, collector.meta.name)
                     if os.path.exists(path):
                         stem, ext = os.path.splitext(path)
                         i = 1
@@ -377,10 +444,17 @@ class ReceiverGUI:
             while True:
                 ev = self.events.get_nowait()
                 kind = ev[0]
-                if kind == "progress":
+                if kind == "receiving":
+                    self.state_label.configure(text="● 接收中 — 已收到发送端数据", foreground="#0a8f3c")
+                elif kind == "progress":
                     _, frames, decoded, accepted, rejected, got, total, elapsed = ev
                     rate = decoded / max(elapsed, 1e-6)
                     self.progress.configure(value=(got / total * 100) if total else 0)
+                    if accepted == 0:
+                        self.state_label.configure(
+                            text=f"● 等待发送端 — 已等待 {elapsed:.0f}s，请到 B 机器点「开始发送」",
+                            foreground="#e37400",
+                        )
                     self.detail.configure(
                         text=(
                             f"采集 {frames} 帧 | 解码 {decoded} 码 ({rate:.1f} 码/s) | "

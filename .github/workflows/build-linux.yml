@@ -1,0 +1,59 @@
+name: Build Linux (Kylin)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build:
+    # GitHub 自带 ARM64 runner，分别构建两种架构
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-22.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+
+    runs-on: ${{ matrix.runner }}
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Python 与图形依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3 python3-pip python3-tk libx11-6
+
+      - name: 安装依赖
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install -r sender/requirements.txt -r receiver/requirements.txt
+          python3 -m pip install pyinstaller
+
+      - name: 构建发送端
+        run: python3 -m PyInstaller windows/sender.spec --distpath dist --workpath build --noconfirm --clean
+
+      - name: 构建接收端
+        run: python3 -m PyInstaller windows/receiver.spec --distpath dist --workpath build --noconfirm --clean
+
+      - name: 重命名产物带架构后缀
+        run: |
+          mv dist/AirGap-Sender dist/AirGap-Sender-${{ matrix.arch }}
+          mv dist/AirGap-Receiver dist/AirGap-Receiver-${{ matrix.arch }}
+          chmod +x dist/AirGap-*
+
+      - name: 验证架构
+        run: file dist/AirGap-*
+
+      - name: 上传
+        uses: actions/upload-artifact@v4
+        with:
+          name: AirGap-Linux-${{ matrix.arch }}
+          path: dist/AirGap-*
+          if-no-files-found: error
+          retention-days: 90

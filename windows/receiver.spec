@@ -1,9 +1,19 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller 配置：把接收端打包成单个 exe。"""
+"""PyInstaller 配置：把接收端打包成单个可执行文件（Windows exe / Linux ELF）。"""
+import sys
 from pathlib import Path
 
 ROOT = Path(SPECPATH).parent
 RECEIVER = ROOT / "receiver"
+
+# mss 按平台用不同的后端模块，只把当前平台的打进去
+MSS_MODULES = ["mss", "mss.base"]
+if sys.platform == "win32":
+    MSS_MODULES += ["mss.windows"]
+elif sys.platform == "darwin":
+    MSS_MODULES += ["mss.darwin"]
+else:
+    MSS_MODULES += ["mss.linux"]
 
 a = Analysis(
     [str(RECEIVER / "receiver_gui.py")],
@@ -23,9 +33,7 @@ a = Analysis(
         "PIL.ImageTk",
         "tkinter",
         "cv2",
-        "mss",
-        "mss.base",
-        "mss.windows",
+        *MSS_MODULES,
     ],
     hookspath=[],
     hooksconfig={},

@@ -153,7 +153,9 @@ class SenderGUI:
         self.start_btn.pack(side="left")
         self.stop_btn = ttk.Button(bottom, text="■ 停止", command=self.stop, state="disabled")
         self.stop_btn.pack(side="left", padx=8)
-        ttk.Label(bottom, text="提示：接收端须用同一组 载荷/k/r/纠错 参数；帧率可调高以提速，但接收端采集跟不上会丢帧。", style="Hint.TLabel").pack(side="left", padx=12)
+        self.resend_btn = ttk.Button(bottom, text="↻ 重新发送", command=self.resend, state="disabled")
+        self.resend_btn.pack(side="left", padx=8)
+        ttk.Label(bottom, text="提示：先让接收端「开始接收」，再点这里开始发送；帧率可调高，但接收端采集跟不上会丢帧。", style="Hint.TLabel").pack(side="left", padx=12)
 
     # ---------------- 参数处理 ----------------
     def _mark_dirty(self) -> None:
@@ -240,6 +242,7 @@ class SenderGUI:
         self.running = True
         self.start_btn.configure(state="disabled")
         self.stop_btn.configure(state="normal")
+        self.resend_btn.configure(state="normal")
         self.root.attributes("-fullscreen", bool(self.var_fullscreen.get()))
         self.root.attributes("-topmost", bool(self.var_topmost.get()))
         self.root.lift()
@@ -252,9 +255,18 @@ class SenderGUI:
         self.running = False
         self.start_btn.configure(state="normal")
         self.stop_btn.configure(state="disabled")
+        self.resend_btn.configure(state="normal")
         self.root.attributes("-fullscreen", False)
         self.root.attributes("-topmost", False)
-        self.qr_label.configure(image="", text="\n\n已停止\n")
+        self.qr_label.configure(image="", text="\n\n已停止 — 点「开始发送」或「重新发送」继续\n")
+        self.status.configure(text="已停止")
+
+    def resend(self) -> None:
+        """停止后从头重播当前文件（换新的会话 ID，接收端能识别为新一轮）。"""
+        self.running = False
+        self.session = None  # 新会话，避免接收端误认为旧数据续传
+        self.start()
+        self.status.configure(text="已重新发送（新会话）")
 
     def _tick(self) -> None:
         if not self.running:
@@ -269,6 +281,7 @@ class SenderGUI:
                 self.running = False
                 self.start_btn.configure(state="normal")
                 self.stop_btn.configure(state="disabled")
+                self.resend_btn.configure(state="normal")
                 self.root.attributes("-fullscreen", False)
                 self.root.attributes("-topmost", False)
                 return

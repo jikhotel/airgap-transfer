@@ -17,16 +17,28 @@
 
 命令行版本仍保留在 `airgap_transfer/`，适合脚本化调用。
 
-### Windows 零安装 exe
+### 零安装可执行程序
 
-`windows/` 下有 PyInstaller 配置和一键构建脚本，产出两个**独立 exe**，拷到隔离网络机器双击即用，不需装 Python 或依赖。
+用 PyInstaller 打包成独立程序，拷到隔离网络机器即用，不需装 Python 或依赖。
 
 仓库：https://github.com/jikhotel/airgap-transfer
 
-- **最简单**：打开仓库 → Actions → **Build Windows EXE** → Run workflow，完成后下载 artifact `AirGap-Windows-EXE`
-- **本地构建**：在有 Python 的 Windows 机器上双击 `windows/build_windows.bat`
+| 目标系统 | 产物 | 获取方式 |
+|---|---|---|
+| Windows | 两个 `.exe` | Actions → **Build Windows EXE** → Run workflow → 下载 `AirGap-Windows-EXE` |
+| 麒麟 / 统信 / Linux | 两个无扩展名程序（x86_64 与 arm64 两版） | Actions → **Build Linux (Kylin)** → Run workflow → 下载 `AirGap-Linux-x86_64` 或 `AirGap-Linux-arm64` |
 
-详见 `windows/README.md`。
+本地构建：Windows 双击 `windows/build_windows.bat`；Linux 跑 `linux/build_linux.sh`。
+
+详见 `windows/README.md` 和 `linux/README.md`。
+
+### 使用流程与保存位置
+
+1. A 网络机器先点「开始接收」——界面显示 **等待发送端**，此时到 B 机器操作
+2. B 网络机器选文件后点「开始发送」（或「重新发送」）
+3. 二维码一出现，A 端自动从"等待"切到"接收中"，无需再操作
+4. 接收完成自动校验 SHA-256，存到 **程序同目录下的 `AirGap接收文件/` 文件夹**（界面里可改目录，也可指定文件名）
+5. 任一端随时可点「停止」；接收端还有「↻ 停止并重新接收」，一键清空重来
 
 ---
 
