@@ -1,0 +1,93 @@
+[15:25:49.028] AirGap 接收端诊断日志 开始于 2026-12-01 15:25:49
+[15:25:49.039] 平台=darwin frozen=False python=3.13.12
+[15:25:49.306] === 开始接收 === 源=/tmp/airgap_done.avi 区域=全屏 显示器=1 旋转=False 反色=False 间隔=0ms 保存目录=/Users/ccb/WorkBuddy/2026-11-04-10-36-36/airgap-transfer/receiver/AirGap接收文件
+[15:25:49.320] 采集源已打开: /tmp/airgap_done.avi
+[15:25:49.340] 第 1 帧解出 1 个码
+[15:25:49.352]   码#1 len=186 session=555 status=meta accepted=0 rejected=0 blocks=0/1 done_seen=False
+[15:25:49.360] >>> 收到第一个二维码，开始计时
+[15:25:49.383] 第 2 帧解出 1 个码
+[15:25:49.392]   码#2 len=2222 session=555 status=packet accepted=1 rejected=0 blocks=0/1 done_seen=False
+[15:25:49.423] 第 3 帧解出 1 个码
+[15:25:49.433]   码#3 len=2222 session=555 status=packet accepted=2 rejected=0 blocks=0/1 done_seen=False
+[15:25:49.457] 第 4 帧解出 1 个码
+[15:25:49.470]   码#4 len=2222 session=555 status=packet accepted=3 rejected=0 blocks=0/1 done_seen=False
+[15:25:49.493] 第 5 帧解出 1 个码
+[15:25:49.505]   码#5 len=2222 session=555 status=packet accepted=4 rejected=0 blocks=0/1 done_seen=False
+[15:25:49.526] 第 6 帧解出 1 个码
+[15:25:49.541]   码#6 len=2222 session=555 status=packet accepted=5 rejected=0 blocks=0/1 done_seen=False
+[15:25:49.564] 第 7 帧解出 1 个码
+[15:25:49.574]   码#7 len=2222 session=555 status=packet accepted=6 rejected=0 blocks=0/1 done_seen=False
+[15:25:49.599] 第 8 帧解出 1 个码
+[15:25:49.609]   码#8 len=2222 session=555 status=packet accepted=7 rejected=0 blocks=0/1 done_seen=False
+[15:25:49.630] 第 9 帧解出 1 个码
+[15:25:49.641]   码#9 len=2222 session=555 status=packet accepted=8 rejected=0 blocks=0/1 done_seen=False
+[15:25:49.662] 第 10 帧解出 1 个码
+[15:25:49.673]   码#10 len=2222 session=555 status=packet accepted=9 rejected=0 blocks=0/1 done_seen=False
+[15:25:49.696] 第 11 帧解出 1 个码
+[15:25:49.705]   码#11 len=2222 session=555 status=packet accepted=10 rejected=0 blocks=0/1 done_seen=False
+[15:25:49.728] 第 12 帧解出 1 个码
+[15:25:49.736]   码#12 len=2222 session=555 status=packet accepted=11 rejected=0 blocks=0/1 done_seen=False
+[15:25:49.756] 第 13 帧解出 1 个码
+[15:25:49.765]   码#13 len=2222 session=555 status=packet accepted=12 rejected=0 blocks=0/1 done_seen=False
+[15:25:49.785] 第 14 帧解出 1 个码
+[15:25:49.794]   码#14 len=2222 session=555 status=packet accepted=13 rejected=0 blocks=0/1 done_seen=False
+[15:25:49.814] 第 15 帧解出 1 个码
+[15:25:49.823]   码#15 len=2222 session=555 status=packet accepted=14 rejected=0 blocks=0/1 done_seen=False
+[15:25:49.843] 第 16 帧解出 1 个码
+[15:25:49.851]   码#16 len=2222 session=555 status=packet accepted=15 rejected=0 blocks=0/1 done_seen=False
+[15:25:49.872] 第 17 帧解出 1 个码
+[15:25:49.881]   码#17 len=2222 session=555 status=packet accepted=16 rejected=0 blocks=0/1 done_seen=False
+[15:25:49.900] 第 18 帧解出 1 个码
+[15:25:49.909]   码#18 len=2222 session=555 status=packet accepted=17 rejected=0 blocks=0/1 done_seen=False
+[15:25:49.928] 第 19 帧解出 1 个码
+[15:25:49.936]   码#19 len=2222 session=555 status=packet accepted=18 rejected=0 blocks=0/1 done_seen=False
+[15:25:49.955] 第 20 帧解出 1 个码
+[15:25:49.964]   码#20 len=2222 session=555 status=packet accepted=19 rejected=0 blocks=0/1 done_seen=False
+[15:25:49.982] 第 21 帧解出 1 个码
+[15:25:49.992]   码#21 len=2222 session=555 status=packet accepted=20 rejected=0 blocks=0/1 done_seen=False
+[15:25:50.011] 第 22 帧解出 1 个码
+[15:25:50.019]   码#22 len=2222 session=555 status=packet accepted=21 rejected=0 blocks=0/1 done_seen=False
+[15:25:50.038] 第 23 帧解出 1 个码
+[15:25:50.046]   码#23 len=2222 session=555 status=packet accepted=22 rejected=0 blocks=0/1 done_seen=False
+[15:25:50.065] 第 24 帧解出 1 个码
+[15:25:50.074]   码#24 len=2222 session=555 status=packet accepted=23 rejected=0 blocks=0/1 done_seen=False
+[15:25:50.094] 第 25 帧解出 1 个码
+[15:25:50.103]   码#25 len=2222 session=555 status=packet accepted=24 rejected=0 blocks=0/1 done_seen=False
+[15:25:50.122] 第 26 帧解出 1 个码
+[15:25:50.131]   码#26 len=2222 session=555 status=packet accepted=25 rejected=0 blocks=0/1 done_seen=False
+[15:25:50.153] 第 27 帧解出 1 个码
+[15:25:50.162]   码#27 len=2222 session=555 status=packet accepted=26 rejected=0 blocks=0/1 done_seen=False
+[15:25:50.182] 第 28 帧解出 1 个码
+[15:25:50.190]   码#28 len=2222 session=555 status=packet accepted=27 rejected=0 blocks=0/1 done_seen=False
+[15:25:50.209] 第 29 帧解出 1 个码
+[15:25:50.218]   码#29 len=2222 session=555 status=packet accepted=28 rejected=0 blocks=0/1 done_seen=False
+[15:25:50.238] 第 30 帧解出 1 个码
+[15:25:50.247]   码#30 len=2222 session=555 status=packet accepted=29 rejected=0 blocks=0/1 done_seen=False
+[15:25:50.266] 第 31 帧解出 1 个码
+[15:25:50.275]   码#31 len=2222 session=555 status=packet accepted=30 rejected=0 blocks=0/1 done_seen=False
+[15:25:50.294] 第 32 帧解出 1 个码
+[15:25:50.302]   码#32 len=2222 session=555 status=packet accepted=31 rejected=0 blocks=0/1 done_seen=False
+[15:25:50.322] 第 33 帧解出 1 个码
+[15:25:50.330]   码#33 len=2222 session=555 status=block-ready accepted=32 rejected=0 blocks=0/1 done_seen=False
+[15:25:50.351] 第 34 帧解出 1 个码
+[15:25:50.359]   码#34 len=2222 session=555 status=packet accepted=33 rejected=0 blocks=0/1 done_seen=False
+[15:25:50.381] 第 35 帧解出 1 个码
+[15:25:50.389]   码#35 len=2222 session=555 status=packet accepted=34 rejected=0 blocks=0/1 done_seen=False
+[15:25:50.409] 第 36 帧解出 1 个码
+[15:25:50.420]   码#36 len=2222 session=555 status=packet accepted=35 rejected=0 blocks=0/1 done_seen=False
+[15:25:50.442] 第 37 帧解出 1 个码
+[15:25:50.452]   码#37 len=2222 session=555 status=packet accepted=36 rejected=0 blocks=0/1 done_seen=False
+[15:25:50.472] 第 38 帧解出 1 个码
+[15:25:50.481]   码#38 len=2222 session=555 status=packet accepted=37 rejected=0 blocks=0/1 done_seen=False
+[15:25:50.505] 第 39 帧解出 1 个码
+[15:25:50.515]   码#39 len=2222 session=555 status=packet accepted=38 rejected=0 blocks=0/1 done_seen=False
+[15:25:50.535] 第 40 帧解出 1 个码
+[15:25:50.545]   码#40 len=2222 session=555 status=packet accepted=39 rejected=0 blocks=0/1 done_seen=False
+[15:25:50.566] 第 41 帧解出 1 个码
+[15:25:50.575]   码#41 len=2222 session=555 status=packet accepted=40 rejected=0 blocks=0/1 done_seen=False
+[15:25:50.593] 第 42 帧解出 1 个码
+[15:25:50.602]   码#42 len=148 session=555 status=done accepted=40 rejected=0 blocks=0/1 done_seen=True
+[15:25:50.612] >>> 收到结束信号 DONE: {'sha256': '590f4d4650418157579608ff1f10df656c21a37b58a566fe2f352632e769a5e2', 'total': 40, 'name': 'airgap_test.bin', 'size': 30720}
+[15:25:50.622] DONE 后尝试还原: accepted=40 blocks=1/1 结果=成功
+[15:25:50.741] >>> 落盘成功: /Users/ccb/WorkBuddy/2026-11-04-10-36-36/airgap-transfer/receiver/AirGap接收文件/airgap_test.bin (30720 B)
+[15:25:50.752] === 接收结束 === 采集 42 帧 | 解码 42 码 | 收包 40 | 坏包 0 | DONE=True | 块 1/1

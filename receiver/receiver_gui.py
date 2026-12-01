@@ -11,12 +11,14 @@
 from __future__ import annotations
 
 import argparse
+import datetime
 import os
 import queue
 import sys
 import threading
 import time
 import tkinter as tk
+import traceback
 from tkinter import ttk, filedialog, messagebox
 
 import cv2
@@ -25,6 +27,43 @@ from PIL import Image, ImageTk
 
 from core.protocol import Collector
 from core.qr import decode_qrs
+
+
+class DiagLog:
+    """诊断日志：记录解码链路每一步，写到默认目录，便于现场排查。"""
+
+    def __init__(self, directory: str) -> None:
+        self.path = os.path.join(directory, "诊断日志.txt")
+        self._lock = threading.RLock()
+        self.lines: list[str] = []
+        try:
+            os.makedirs(directory, exist_ok=True)
+        except OSError:
+            pass
+        self.log(f"AirGap 接收端诊断日志 开始于 {datetime.datetime.now():%Y-%m-%d %H:%M:%S}")
+        self.log(f"平台={sys.platform} frozen={getattr(sys, 'frozen', False)} python={sys.version.split()[0]}")
+        self.flush()  # 启动时立刻建文件，避免现场看不到日志
+
+    def log(self, msg: str) -> None:
+        ts = datetime.datetime.now().strftime("%H:%M:%S.%f")[:-3]
+        line = f"[{ts}] {msg}"
+        with self._lock:
+            self.lines.append(line)
+            # 每条立即落盘，保证现场排查不丢失（文件不大，性能可忽略）
+            self.flush()
+
+    def flush(self) -> None:
+        with self._lock:
+            try:
+                os.makedirs(os.path.dirname(self.path), exist_ok=True)
+                with open(self.path, "w", encoding="utf-8") as fh:
+                    fh.write("\n".join(self.lines) + "\n")
+            except OSError:
+                pass
+
+    def open(self) -> None:
+        self.flush()
+        ReceiverGUI._open_folder(self.path)
 
 
 def enable_dpi_awareness() -> None:
@@ -193,6 +232,7 @@ class ReceiverGUI:
         self.last_preview = 0.0
         self.cfg: dict = {}
         self._sync_cfg()
+        self.diag = DiagLog(default_output_dir())
 
         self._build_ui()
         self.root.protocol("WM_DELETE_WINDOW", self.stop_all)
@@ -304,6 +344,7 @@ class ReceiverGUI:
         self.stop_btn.pack(side="left", padx=8)
         self.reset_btn = ttk.Button(bottom, text="↻ 停止并重新接收", command=self.reset_receive, state="disabled")
         self.reset_btn.pack(side="left", padx=8)
+        ttk.Button(bottom, text="查看诊断日志", command=self.diag.open).pack(side="left", padx=8)
         ttk.Label(bottom, text="流程：先点这里「开始接收」→ 再到 B 机器点「开始发送」。参数由元信息自动读取。", style="Hint.TLabel").pack(side="left", padx=12)
 
     # ---------------- 参数处理 ----------------
@@ -417,9 +458,20 @@ class ReceiverGUI:
 
     def _worker(self) -> None:
         """接收状态机：等待首个二维码 -> 收包计数 -> 收到结束信号才停并还原。"""
+        cfg0 = self.cfg
+        self.diag.log(
+            f"=== 开始接收 === 源={cfg0['source']} 区域={cfg0['region'] or '全屏'} "
+            f"显示器={cfg0['monitor']} 旋转={cfg0['rotate']} 反色={cfg0['invert']} "
+            f"间隔={cfg0['interval']}ms 保存目录={cfg0['outdir']}"
+        )
         try:
             source = self._open_source()
+            self.diag.log(f"采集源已打开: {getattr(source, 'label', source)}")
+            if hasattr(source, "region"):
+                self.diag.log(f"实际采集区域(mss): {source.region}")
         except Exception as exc:
+            self.diag.log(f"采集源启动失败: {exc}\n{traceback.format_exc()}")
+            self.diag.flush()
             self.events.put(("error", f"采集源启动失败：{exc}"))
             self.running = False
             return
@@ -445,31 +497,57 @@ class ReceiverGUI:
 
                 frame = source.read()
                 if frame is None:
+                    frames += 1
+                    if frames % 100 == 0:
+                        self.diag.log(f"采集 {frames} 帧均为空帧（source.read 返回 None）")
                     time.sleep(0.02)
                     continue
                 frames += 1
 
-                for raw in decode_qrs(
+                batch = list(decode_qrs(
                     frame,
                     try_rotate=cfg["rotate"],
                     try_invert=cfg["invert"],
-                ):
+                ))
+                if batch:
+                    self.diag.log(f"第 {frames} 帧解出 {len(batch)} 个码")
+                elif frames in (1, 10, 50, 100, 200) or frames % 200 == 0:
+                    # 一直没有解出码是"不能解码"的直接证据
+                    self.diag.log(
+                        f"第 {frames} 帧未解出任何码 | 画面尺寸={frame.shape[1]}x{frame.shape[0]} "
+                        f"亮度均值={float(frame.mean()):.1f} 旋转={cfg['rotate']} 反色={cfg['invert']}"
+                    )
+
+                for raw in batch:
                     decoded += 1
                     status = collector.feed(raw)
+                    self.diag.log(
+                        f"  码#{decoded} len={len(raw)} session={collector.session} status={status} "
+                        f"accepted={collector.accepted} rejected={collector.rejected} "
+                        f"blocks={len(collector.decoded)}/{collector.meta.nblocks if collector.meta else '?'} "
+                        f"done_seen={collector.done_seen}"
+                    )
 
                     # 第一个有效二维码（meta/数据/校验）到达 -> 开始计数与计时
                     if not first_seen and status in ("meta", "packet", "block-ready", "duplicate", "done"):
                         first_seen = True
                         started = time.time()
+                        self.diag.log(f">>> 收到第一个二维码，开始计时")
                         self.events.put(("receiving",))
 
                     if status == "done" and not done_reported:
                         done_reported = True
+                        self.diag.log(f">>> 收到结束信号 DONE: {collector.done_info}")
                         self.events.put(("sender-done",))
 
                 # 收到结束信号后，尝试还原；成功则落盘并停止
                 if done_reported:
                     result = collector.try_reconstruct()
+                    self.diag.log(
+                        f"DONE 后尝试还原: accepted={collector.accepted} "
+                        f"blocks={len(collector.decoded)}/{collector.meta.nblocks if collector.meta else '?'} "
+                        f"结果={'成功' if result is not None else '数据不齐'}"
+                    )
                     if result is not None:
                         outdir = cfg.get("outdir") or default_output_dir()
                         if not _writable(outdir):
@@ -495,10 +573,12 @@ class ReceiverGUI:
                         try:
                             with open(path, "wb") as fh:
                                 fh.write(result)
+                            self.diag.log(f">>> 落盘成功: {path} ({len(result)} B)")
                             self.events.put(("done", path, len(result), collector.meta.sha256,
                                              frames, decoded, collector.accepted,
                                              (time.time() - started) if started else 0.0))
                         except OSError as exc:
+                            self.diag.log(f">>> 落盘失败: {exc} 目标={path}")
                             self.events.put(("save-error", str(exc), path))
                         break
 
@@ -527,6 +607,11 @@ class ReceiverGUI:
                     time.sleep(interval / 1000.0)
         finally:
             source.close()
+            self.diag.log(f"=== 接收结束 === 采集 {frames} 帧 | 解码 {decoded} 码 | "
+                          f"收包 {collector.accepted} | 坏包 {collector.rejected} | "
+                          f"DONE={collector.done_seen} | 块 {len(collector.decoded)}/"
+                          f"{collector.meta.nblocks if collector.meta else '?'}")
+            self.diag.flush()
             self.events.put(("finished",))
 
     # ---------------- UI 刷新 ----------------
