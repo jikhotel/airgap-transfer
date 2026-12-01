@@ -27,6 +27,26 @@ from core.protocol import Collector
 from core.qr import decode_qrs
 
 
+def enable_dpi_awareness() -> None:
+    """Windows 上声明 DPI 感知，让 tkinter 坐标与 mss 截屏的物理像素一致。
+
+    不调用的话，Windows 150% 缩放下 tkinter 用逻辑坐标、mss 用物理像素，
+    框选区域会和实际抓取区域错位。必须在创建 Tk() 之前调用。
+    """
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        # Win10 1703+ 的 Per-Monitor v2，最准确
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    except Exception:
+        try:
+            import ctypes
+            ctypes.windll.user32.SetProcessDPIAware()  # 老版本兜底
+        except Exception:
+            pass
+
+
 def _writable(path: str) -> bool:
     """检测目录是否可写。"""
     try:
@@ -83,20 +103,23 @@ class RegionSelector:
         parent.wait_window(self.top)
 
     def _down(self, e: tk.Event) -> None:
-        self.start = (e.x, e.y)
+        # 用屏幕绝对坐标 x_root/y_root，避免窗口偏移；启用 DPI 感知后与 mss 像素一致
+        self.start = (e.x_root, e.y_root)
         self.rect = self.canvas.create_rectangle(e.x, e.y, e.x, e.y, outline="red", width=3)
 
     def _move(self, e: tk.Event) -> None:
         if self.start and self.rect:
-            self.canvas.coords(self.rect, self.start[0], self.start[1], e.x, e.y)
+            self.canvas.coords(self.rect, self.start[0] - self.top.winfo_rootx(),
+                               self.start[1] - self.top.winfo_rooty(), e.x, e.y)
 
     def _up(self, e: tk.Event) -> None:
         if self.start:
             x1, y1 = self.start
-            x, y = min(x1, e.x), min(y1, e.y)
-            w, h = abs(e.x - x1), abs(e.y - y1)
+            x2, y2 = e.x_root, e.y_root
+            x, y = min(x1, x2), min(y1, y2)
+            w, h = abs(x2 - x1), abs(y2 - y1)
             if w > 20 and h > 20:
-                self.result = (x, y, w, h)
+                self.result = (int(x), int(y), int(w), int(h))
         self.top.destroy()
 
     def _cancel(self) -> None:
@@ -158,6 +181,7 @@ class ReceiverGUI:
         self.var_rotate = tk.BooleanVar(value=False)
         self.var_invert = tk.BooleanVar(value=False)
         self.var_preview = tk.BooleanVar(value=True)
+        self.var_open_after = tk.BooleanVar(value=True)
 
         self.running = False
         self.restart_needed = False
@@ -187,6 +211,7 @@ class ReceiverGUI:
             "rotate": bool(self.var_rotate.get()),
             "invert": bool(self.var_invert.get()),
             "preview": bool(self.var_preview.get()),
+            "open_after": bool(self.var_open_after.get()),
         }
 
     # ---------------- UI ----------------
@@ -245,6 +270,7 @@ class ReceiverGUI:
         ttk.Checkbutton(left, text="旋转解码（90/270°）", variable=self.var_rotate).pack(anchor="w", pady=(10, 2))
         ttk.Checkbutton(left, text="反色解码（白码黑底）", variable=self.var_invert).pack(anchor="w", pady=2)
         ttk.Checkbutton(left, text="显示采集预览", variable=self.var_preview).pack(anchor="w", pady=2)
+        ttk.Checkbutton(left, text="完成后自动打开保存文件夹", variable=self.var_open_after).pack(anchor="w", pady=2)
 
         self.apply_btn = ttk.Button(left, text="应用并重启采集", command=self._restart_worker, state="disabled")
         self.apply_btn.pack(fill="x", pady=(14, 0))
@@ -260,6 +286,11 @@ class ReceiverGUI:
             font=("PingFang SC", 13, "bold"), foreground="#1a73e8", anchor="w",
         )
         self.state_label.pack(side="top", fill="x", pady=(8, 0))
+        self.save_hint = ttk.Label(
+            right, text=f"保存位置：{self.var_outdir.get()}",
+            font=("PingFang SC", 10), foreground="#444", anchor="w", wraplength=760,
+        )
+        self.save_hint.pack(side="top", fill="x", pady=(2, 0))
         self.progress = ttk.Progressbar(right, mode="determinate", maximum=100)
         self.progress.pack(side="top", fill="x", pady=(8, 4))
         self.detail = ttk.Label(right, text="状态：待机", font=("Menlo", 11), anchor="w", justify="left", wraplength=760)
@@ -291,13 +322,17 @@ class ReceiverGUI:
         path = filedialog.askdirectory(title="选择默认保存目录", initialdir=self.var_outdir.get())
         if path:
             self.var_outdir.set(path)
+            self.save_hint.configure(text=f"保存位置：{path}")
             try:
                 os.makedirs(path, exist_ok=True)
             except OSError:
                 pass
 
     def _open_outdir(self) -> None:
-        path = self.var_outdir.get().strip() or default_output_dir()
+        self._open_folder(self.var_outdir.get().strip() or default_output_dir())
+
+    @staticmethod
+    def _open_folder(path: str) -> None:
         try:
             os.makedirs(path, exist_ok=True)
         except OSError:
@@ -521,15 +556,18 @@ class ReceiverGUI:
                     self.progress.configure(value=100)
                     self.state_label.configure(text="● 完成 — 文件已自动还原到默认目录", foreground="#0a8f3c")
                     self.detail.configure(text=f"成功：{path} | {size:,} B | SHA256 {digest}")
+                    self.save_hint.configure(text=f"已保存：{path}")
                     self.stop_worker()
                     self.state_label.configure(text="● 完成 — 文件已自动还原到默认目录", foreground="#0a8f3c")
                     signal_text = "已收到发送端完毕信号\n" if self.sender_done else ""
                     messagebox.showinfo(
                         "传输完成",
-                        f"{signal_text}文件已自动还原并保存到默认目录：\n{path}\n\n"
+                        f"{signal_text}文件已自动还原并保存到：\n{path}\n\n"
                         f"{size:,} 字节 | 耗时 {elapsed:.1f}s\n\nSHA256: {digest}\n\n"
-                        f"可在界面点「打开」查看该目录。",
+                        f"点确定后将自动打开所在文件夹。",
                     )
+                    if self.cfg.get("open_after", True):
+                        self._open_folder(os.path.dirname(os.path.abspath(path)))
                 elif kind == "notice":
                     self.detail.configure(text=ev[1])
                 elif kind == "save-error":
@@ -566,6 +604,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--timeout", type=float, default=0, help="自动模式下的超时秒数")
     args = p.parse_args(argv)
 
+    enable_dpi_awareness()  # 必须在创建 Tk() 之前，统一 tkinter 与 mss 坐标
     root = tk.Tk()
     app = ReceiverGUI(root)
     if args.auto:
